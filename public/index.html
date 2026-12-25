@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>멍 축구 - 5:5 강아지 아케이드 축구</title>
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="game-wrapper">
+    <canvas id="game-canvas" width="1280" height="720"></canvas>
+    <button id="btn-sound-toggle" class="sound-toggle-btn" type="button" title="효과음 켜기/끄기 (M)">🔊 소리 ON [M]</button>
+
+    <!-- UI 오버레이 레이어 -->
+    <div id="ui-layer">
+      <!-- 1. 타이틀 화면 -->
+      <section id="screen-title" class="overlay-screen">
+        <div class="title-card">
+          <div class="title-badge">5 : 5 ARCADE DOG SOCCER</div>
+          <h1 class="game-logo">⚽ 멍 축구 🐶</h1>
+          <p class="game-subtitle">귀여운 강아지 팀과 함께 멍 컵 챔피언에 도전하세요!</p>
+          <div class="title-buttons">
+            <button id="btn-go-practice" class="btn btn-primary">⚽ 연습 경기</button>
+            <button id="btn-go-tournament" class="btn btn-gold">🏆 토너먼트 3연전</button>
+          </div>
+          <div class="key-hint-box">
+            <span><strong>방향키</strong> 8방향 이동</span>
+            <span><strong>Z</strong> 땅볼패스 / 선수변경</span>
+            <span><strong>X</strong> 공중크로스 / 슬라이딩</span>
+            <span><strong>C</strong> 슛·헤딩·오버헤드 / 뺏기</span>
+            <span><strong>Space</strong> 대시</span>
+            <span><strong>ESC</strong> 일시정지</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 연습 경기 설정 화면 -->
+      <section id="screen-practice" class="overlay-screen hidden">
+        <div class="panel-card wide">
+          <div class="panel-header">
+            <h2>⚽ 연습 경기 설정</h2>
+            <button id="btn-practice-back" class="btn btn-ghost btn-sm">← 타이틀</button>
+          </div>
+
+          <div class="practice-grid">
+            <div class="setup-block">
+              <h3>내 팀 선택 (파랑 · 왼쪽)</h3>
+              <div id="practice-player-breeds" class="breed-grid"></div>
+            </div>
+            <div class="setup-block">
+              <h3>상대 팀 선택 (오른쪽)</h3>
+              <div id="practice-opponent-breeds" class="breed-grid"></div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-group">
+              <label>경기장</label>
+              <div id="practice-stadiums" class="chip-group"></div>
+            </div>
+            <div class="option-group">
+              <label>축구공</label>
+              <div id="practice-balls" class="chip-group"></div>
+            </div>
+          </div>
+
+          <div class="option-row">
+            <div class="option-group">
+              <label>AI 난이도</label>
+              <div id="practice-difficulty" class="chip-group"></div>
+            </div>
+            <div class="option-group">
+              <label>경기 시간</label>
+              <div id="practice-duration" class="chip-group"></div>
+            </div>
+          </div>
+
+          <div class="panel-footer">
+            <button id="btn-practice-start" class="btn btn-primary btn-lg">경기 시작! ⚽</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 토너먼트 팀 선택 화면 -->
+      <section id="screen-tournament-select" class="overlay-screen hidden">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>🏆 토너먼트 3연전 — 출전 팀 선택</h2>
+            <button id="btn-tournament-back" class="btn btn-ghost btn-sm">← 타이틀</button>
+          </div>
+          <p class="panel-desc">선택한 팀으로 나머지 3팀과 연속 3경기를 치러 멍 컵 우승을 노리세요!</p>
+          <div id="tournament-player-breeds" class="breed-grid four-col"></div>
+          <div class="panel-footer">
+            <button id="btn-tournament-start" class="btn btn-gold btn-lg">대진표 확인하기 →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 토너먼트 3연전 대진표 화면 -->
+      <section id="screen-bracket" class="overlay-screen hidden">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2 id="bracket-title">🏆 멍 컵 토너먼트 대진표</h2>
+            <button id="btn-bracket-home" class="btn btn-ghost btn-sm">타이틀로</button>
+          </div>
+          <div id="bracket-cards" class="bracket-row"></div>
+          <div class="panel-footer">
+            <button id="btn-bracket-play" class="btn btn-gold btn-lg">다음 경기 출전! ⚽</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 경기 결과 / 우승 트로피 화면 -->
+      <section id="screen-result" class="overlay-screen hidden">
+        <div class="result-card">
+          <div id="result-badge" class="result-badge">MATCH RESULT</div>
+          <div id="result-trophy" class="trophy-box hidden">🏆🦴</div>
+          <h2 id="result-title">승리!</h2>
+          <div id="result-score" class="result-score">2 : 1</div>
+          <p id="result-detail" class="result-detail"></p>
+          <div class="result-actions">
+            <button id="btn-result-primary" class="btn btn-gold btn-lg">계속하기</button>
+            <button id="btn-result-secondary" class="btn btn-ghost">타이틀로</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. 일시정지 모달 -->
+      <section id="screen-pause" class="overlay-screen hidden">
+        <div class="pause-card">
+          <h2>⏸️ 경기 일시정지</h2>
+          <div class="pause-actions">
+            <button id="btn-pause-resume" class="btn btn-primary">계속 플레이 (ESC)</button>
+            <button id="btn-pause-restart" class="btn btn-ghost">이 경기 다시 시작</button>
+            <button id="btn-pause-home" class="btn btn-danger">타이틀 화면으로</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <script src="/socket.io/socket.io.js"></script>
+    <script type="module" src="./js/main.js"></script>
+</body>
+</html>
