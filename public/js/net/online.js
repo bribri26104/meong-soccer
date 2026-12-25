@@ -179,7 +179,7 @@ export class OnlineClient {
   }
 
   sendStateSync(snap) {
-    if (this.socket && this.isPvpMatch() && this.isHost()) this.socket.emit('state_sync', snap);
+    if (this.socket && this.isPvpMatch() && this.isHost()) (this.socket.volatile || this.socket).emit('state_sync', snap);
   }
 
   sendFxEvent(evt) {

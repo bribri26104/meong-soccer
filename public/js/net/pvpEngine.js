@@ -22,6 +22,7 @@ export class PvpEngine {
     this.inputSendTimer = 0;
     this.lastSentMoveKey = '';
     this.lastSyncedPhase = '';
+    this.localInputGrace = 0;
     this.currentMatchId = null;
     this.mySide = 'blue';
     this.guestTargets = new Map();
@@ -111,6 +112,7 @@ export class PvpEngine {
       if (this.deps.sfx && typeof this.deps.sfx.unlock === 'function') this.deps.sfx.unlock();
       if (e.repeat) return;
       this.guestKeysDown[e.code] = true;
+      if (e.code.startsWith('Arrow')) this.localInputGrace = 0.24;
       const { mx, my } = computeMove();
       online.sendGuestInput({
         mx,
@@ -130,6 +132,7 @@ export class PvpEngine {
       const wasDown = this.guestKeysDown[e.code];
       this.guestKeysDown[e.code] = false;
       if (!this.isGuestPlaying() || !wasDown) return;
+      if (e.code.startsWith('Arrow')) this.localInputGrace = 0.16;
       const { mx, my } = computeMove();
       online.sendGuestInput({
         mx,
@@ -218,7 +221,6 @@ export class PvpEngine {
       'spawnIceShatter', 'spawnEagleBurst', 'spawnShockHit', 'spawnGoalConfetti',
     ]);
 
-    // playFulltime은 승패가 양쪽에서 반대이므로 게스트가 직접 재생 (중계 목록에서 제외)
     wrapObj(sfx, 'sfx', [
       'playCountdown', 'playGoldenGoalWhistle', 'playPass',
       'playCross', 'playShot', 'playAerial', 'playDash', 'playSlide',
@@ -270,6 +272,7 @@ export class PvpEngine {
     this.resultReported = false;
     this.resultShown = false;
     this.lastSyncedPhase = '';
+    this.localInputGrace = 0;
     this.remoteInput.reset();
     this.guestTargets.clear();
     this.guestBallTarget = null;
@@ -327,6 +330,7 @@ export class PvpEngine {
   onKickoffReset() {
     this.cancelCharge2();
     this.remoteInput.reset();
+    this.localInputGrace = 0;
     const { state } = this.deps;
     state.passTarget = null;
     state.throughSpot = null;
@@ -360,6 +364,7 @@ export class PvpEngine {
     this.currentMatchId = null;
     this.mySide = 'blue';
     this.resultShown = false;
+    this.localInputGrace = 0;
     this.cancelCharge2();
     this.remoteInput.reset();
     this.resultModal.classList.add('hidden');
@@ -384,7 +389,6 @@ export class PvpEngine {
     if (!this.isPvpHost()) return;
     const { state, ball, special, vfx, sfx, camera, match, addPopup } = this.deps;
 
-    // 호스트 1P 팀 고정 가드
     if (!state.controlledDog || state.controlledDog.team !== 'blue') {
       state.controlledDog = this.findTeamDefaultDog('blue');
     }
@@ -763,7 +767,7 @@ export class PvpEngine {
     }
   }
 
-  // ==================== 호스트 30Hz 상태 동기화 송신 ====================
+  // ==================== 호스트 40Hz 상태 동기화 송신 ====================
   afterHostStep(dt) {
     if (!this.isPvpHost()) return;
 
@@ -778,7 +782,7 @@ export class PvpEngine {
     const curPhase = this.deps.match ? this.deps.match.phase : '';
     const phaseChanged = curPhase !== this.lastSyncedPhase;
     this.syncTimer += dt;
-    if (phaseChanged || this.syncTimer >= 0.033) {
+    if (phaseChanged || this.syncTimer >= 0.025) {
       this.lastSyncedPhase = curPhase;
       this.syncTimer = 0;
       this.sendHostSnapshot();
@@ -850,7 +854,7 @@ export class PvpEngine {
     online.sendStateSync(snap);
   }
 
-  // ==================== 게스트 수신 · 보간 · 가이드선 · 카메라 follow ====================
+  // ==================== 게스트 수신 · 클라이언트 예측 이동 · 오차 보정 ====================
   applyGuestSnapshot(snap) {
     if (!snap) return;
     const dogs = this.getDogs();
@@ -870,6 +874,12 @@ export class PvpEngine {
       match.winner = snap.m.w;
     }
 
+    const holdingMove =
+      this.guestKeysDown.ArrowLeft ||
+      this.guestKeysDown.ArrowRight ||
+      this.guestKeysDown.ArrowUp ||
+      this.guestKeysDown.ArrowDown;
+
     if (Array.isArray(snap.d)) {
       for (let i = 0; i < snap.d.length; i++) {
         const row = snap.d[i];
@@ -881,19 +891,29 @@ export class PvpEngine {
           dog.x = x;
           dog.y = y;
         }
-        this.guestTargets.set(dog.id, { x, y });
-        dog.vx = vx;
-        dog.vy = vy;
-        dog.facingX = facingX >= 0 ? 1 : -1;
-        dog.aimX = Number.isFinite(aimX) ? aimX : dog.facingX;
-        dog.aimY = Number.isFinite(aimY) ? aimY : 0;
-        dog.state = st;
-        dog.animTime = animTime;
+        this.guestTargets.set(dog.id, { x, y, vx, vy });
+
+        // 2P 본인 캐릭터 이동 예측 중에는 과거 스냅샷이 방향/달리기 모션을 되돌리지 않도록 보호
+        const isMyPredicted =
+          dog === state.controlledDog &&
+          match.phase === 'PLAY' &&
+          (holdingMove || this.localInputGrace > 0) &&
+          dog.canAct() &&
+          (st === 'idle' || st === 'run');
+
+        if (!isMyPredicted) {
+          dog.vx = vx;
+          dog.vy = vy;
+          dog.facingX = facingX >= 0 ? 1 : -1;
+          dog.aimX = Number.isFinite(aimX) ? aimX : dog.facingX;
+          dog.aimY = Number.isFinite(aimY) ? aimY : 0;
+          dog.state = st;
+          dog.animTime = animTime;
+        }
         dog.animDuration = animDuration;
         dog.stateTimer = stateTimer;
         dog.freezeTimer = freezeTimer;
         dog.dashTimer = dashTimer;
-        // 공중 부양 해결: GOAL 세리머니 중에만 z 반영, 그 외에는 항상 지면(z=0) 고정
         dog.z = match.phase === 'GOAL' ? safeNum(dz, 0) : 0;
       }
     }
@@ -942,7 +962,6 @@ export class PvpEngine {
       }
     }
 
-    // 게스트 조작 팀 고정 가드 (controlledDog는 반드시 red, remoteControlledDog는 반드시 blue)
     if (snap.ctrl) {
       const myRed = dogs.find((d) => d.id === snap.ctrl.r && d.team === 'red');
       const oppBlue = dogs.find((d) => d.id === snap.ctrl.b && d.team === 'blue');
@@ -999,23 +1018,26 @@ export class PvpEngine {
     const dogs = this.getDogs();
     const { ball, vfx, special, state, camera, match } = this.deps;
 
-    // 게스트 조작 팀 고정 가드
     if (!state.controlledDog || state.controlledDog.team !== 'red') {
       state.controlledDog = this.findTeamDefaultDog('red');
     }
 
-    // 1. 30Hz 입력 하트비트 송신
+    if (this.localInputGrace > 0) this.localInputGrace = Math.max(0, this.localInputGrace - dt);
+
+    let mx = 0;
+    let my = 0;
+    if (this.guestKeysDown.ArrowLeft) mx -= 1;
+    if (this.guestKeysDown.ArrowRight) mx += 1;
+    if (this.guestKeysDown.ArrowUp) my -= 1;
+    if (this.guestKeysDown.ArrowDown) my += 1;
+    const isMovingLocal = mx !== 0 || my !== 0;
+
+    // 1. 40Hz 입력 하트비트 송신
     this.inputSendTimer += dt;
-    if (this.inputSendTimer >= 0.033) {
+    if (this.inputSendTimer >= 0.025) {
       this.inputSendTimer = 0;
-      let mx = 0;
-      let my = 0;
-      if (this.guestKeysDown.ArrowLeft) mx -= 1;
-      if (this.guestKeysDown.ArrowRight) mx += 1;
-      if (this.guestKeysDown.ArrowUp) my -= 1;
-      if (this.guestKeysDown.ArrowDown) my += 1;
       const moveKey = mx + ',' + my;
-      if (moveKey !== this.lastSentMoveKey || mx !== 0 || my !== 0) {
+      if (moveKey !== this.lastSentMoveKey || isMovingLocal) {
         this.lastSentMoveKey = moveKey;
         online.sendGuestInput({
           mx,
@@ -1030,13 +1052,70 @@ export class PvpEngine {
       }
     }
 
-    // 2. 60fps 부드러운 위치 보간 및 GOAL 외 높이(z=0) 보장
-    const k = Math.min(1, dt * 18);
+    // 2. 2P 본인 캐릭터 즉시 선반영 이동 + 나머지 선수 고속 보간
+    const kOther = Math.min(1, dt * 24);
     for (const dog of dogs) {
       const tgt = this.guestTargets.get(dog.id);
+      const isMyDog = dog === state.controlledDog && match.phase === 'PLAY';
+
+      if (isMyDog && dog.canAct()) {
+        if (isMovingLocal) {
+          const len = Math.hypot(mx, my) || 1;
+          const nx = mx / len;
+          const ny = my / len;
+          const speedStat = dog.role === 'GK' ? 1.0 : dog.getStats().speed;
+          let speed = CONFIG.DOG.baseSpeed * speedStat;
+          if (ball.owner === dog) speed *= CONFIG.DOG.dribbleSpeedRatio;
+          if (state.charge && state.charge.active && state.charge.time >= 0.14) speed *= 0.91;
+          if (dog.role === 'GK') speed *= 0.65;
+          if (dog.dashTimer > 0) speed = CONFIG.DOG.dashSpeed * speedStat;
+          if (dog.freezeTimer > 0) speed *= 0.35;
+
+          dog.vx = nx * speed;
+          dog.vy = ny * speed;
+          dog.aimX = nx;
+          dog.aimY = ny;
+          if (Math.abs(nx) > 0.15) dog.facingX = nx >= 0 ? 1 : -1;
+          if (dog.stateTimer <= 0) dog.state = 'run';
+          dog.applyMovement(dt);
+
+          if (tgt) {
+            const predX = tgt.x + (tgt.vx || 0) * 0.06;
+            const predY = tgt.y + (tgt.vy || 0) * 0.06;
+            const err = Math.hypot(predX - dog.x, predY - dog.y);
+            if (err > 135) {
+              const kSnap = Math.min(1, dt * 11);
+              dog.x += (predX - dog.x) * kSnap;
+              dog.y += (predY - dog.y) * kSnap;
+            } else if (err > 28) {
+              const kSoft = Math.min(1, dt * 3.5);
+              dog.x += (predX - dog.x) * kSoft;
+              dog.y += (predY - dog.y) * kSoft;
+            }
+          }
+        } else {
+          if (this.localInputGrace > 0 && dog.stateTimer <= 0) {
+            dog.vx = 0;
+            dog.vy = 0;
+            dog.state = 'idle';
+          }
+          if (tgt) {
+            const kStop = Math.min(1, dt * 14);
+            dog.x += (tgt.x - dog.x) * kStop;
+            dog.y += (tgt.y - dog.y) * kStop;
+          }
+        }
+        dog.z = 0;
+        dog.animTime = (dog.animTime || 0) + dt;
+        continue;
+      }
+
       if (tgt) {
-        dog.x += (tgt.x - dog.x) * k;
-        dog.y += (tgt.y - dog.y) * k;
+        const lead = match.phase === 'PLAY' ? 0.03 : 0;
+        const tx = tgt.x + (tgt.vx || 0) * lead;
+        const ty = tgt.y + (tgt.vy || 0) * lead;
+        dog.x += (tx - dog.x) * kOther;
+        dog.y += (ty - dog.y) * kOther;
       }
       if (match.phase === 'GOAL' && dog.team === match.lastScorerTeam && typeof dog.updateCelebrate === 'function') {
         dog.updateCelebrate(dt);
@@ -1051,9 +1130,12 @@ export class PvpEngine {
         ball.syncWithOwner();
         if (ball.trail && ball.trail.length > 0) ball.trail.length = 0;
       } else {
-        ball.x += (this.guestBallTarget.x - ball.x) * Math.min(1, dt * 22);
-        ball.y += (this.guestBallTarget.y - ball.y) * Math.min(1, dt * 22);
-        ball.z += (this.guestBallTarget.z - ball.z) * Math.min(1, dt * 22);
+        const bLead = match.phase === 'PLAY' ? 0.025 : 0;
+        const btx = this.guestBallTarget.x + ball.vx * bLead;
+        const bty = this.guestBallTarget.y + ball.vy * bLead;
+        ball.x += (btx - ball.x) * Math.min(1, dt * 26);
+        ball.y += (bty - ball.y) * Math.min(1, dt * 26);
+        ball.z += (this.guestBallTarget.z - ball.z) * Math.min(1, dt * 26);
         ball.rollX = (ball.rollX || 0) + ball.vx * dt * 0.22;
         ball.rollY = (ball.rollY || 0) + ball.vy * dt * 0.22;
         if (ball.trail) {
@@ -1067,7 +1149,7 @@ export class PvpEngine {
       }
     }
 
-    // 3. 2P(게스트) 패스 · 스루 · 로빙/스마트 크로스 유도 알림선 실시간 계산
+    // 3. 2P 패스 · 스루 · 크로스 유도 알림선 계산
     const myDog = state.controlledDog;
     if (match.phase === 'PLAY' && myDog && ball.owner === myDog) {
       state.passTarget = this.findRedPassTarget(myDog);
