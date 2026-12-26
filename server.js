@@ -336,6 +336,20 @@ io.on('connection', (socket) => {
     broadcastLobby();
   });
 
+  // WebRTC P2P 시그널링 (SDP Offer/Answer, ICE 후보, 중계 RTT 측정)
+  socket.on('webrtc_signal', (payload = {}) => {
+    const p = players.get(socket.id);
+    if (!p || !p.matchId) return;
+    const match = activeMatches.get(p.matchId);
+    if (!match || match.type !== 'pvp') return;
+    const targetId = match.blue.id === socket.id ? match.red.id : match.blue.id;
+    if (!targetId) return;
+    io.to(targetId).emit('webrtc_signal', {
+      ...payload,
+      matchId: match.matchId,
+    });
+  });
+
   socket.on('report_match_result', (payload = {}) => {
     const p = players.get(socket.id);
     if (!p || !p.matchId) return;
