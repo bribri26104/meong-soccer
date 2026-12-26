@@ -23,6 +23,7 @@ export class PvpEngine {
     this.lastSentMoveKey = '';
     this.lastSyncedPhase = '';
     this.localInputGrace = 0;
+    this.localChargeGrace = 0;
     this.currentMatchId = null;
     this.mySide = 'blue';
     this.guestTargets = new Map();
@@ -89,6 +90,41 @@ export class PvpEngine {
     });
     document.body.appendChild(exitBtn);
     this.exitBtn = exitBtn;
+
+    // 실시간 네트워크 연결 방식(P2P 직결 / 서버 중계) & 핑 배지
+    let netBadge = document.getElementById('online-net-badge');
+    if (netBadge) netBadge.remove();
+    netBadge = document.createElement('div');
+    netBadge.id = 'online-net-badge';
+    netBadge.style.cssText =
+      'position:fixed;right:18px;bottom:106px;z-index:50;padding:5px 11px;border-radius:999px;' +
+      'font-size:12px;font-weight:800;font-family:inherit;pointer-events:none;' +
+      'background:rgba(15,23,42,0.88);border:1.5px solid rgba(56,189,248,0.6);color:#bae6fd;display:none;';
+    document.body.appendChild(netBadge);
+    this.netBadge = netBadge;
+  }
+
+  updateNetBadge(info) {
+    if (!this.netBadge) return;
+    if (!this.isOnlineActive() || !online.isPvpMatch()) {
+      this.netBadge.style.display = 'none';
+      return;
+    }
+    this.netBadge.style.display = 'block';
+    const msText = typeof info.rttMs === 'number' ? ' ' + info.rttMs + 'ms' : '';
+    if (info.mode === 'p2p') {
+      this.netBadge.textContent = '⚡ P2P 직결' + msText;
+      this.netBadge.style.borderColor = 'rgba(74,222,128,0.8)';
+      this.netBadge.style.color = '#86efac';
+    } else if (info.mode === 'connecting') {
+      this.netBadge.textContent = '🔄 P2P 직결 시도 중...' + msText;
+      this.netBadge.style.borderColor = 'rgba(56,189,248,0.75)';
+      this.netBadge.style.color = '#bae6fd';
+    } else {
+      this.netBadge.textContent = '🌐 서버 중계' + msText;
+      this.netBadge.style.borderColor = 'rgba(251,191,36,0.75)';
+      this.netBadge.style.color = '#fde68a';
+    }
   }
 
   bindGuestKeyCapture() {
@@ -112,11 +148,29 @@ export class PvpEngine {
       if (this.deps.sfx && typeof this.deps.sfx.unlock === 'function') this.deps.sfx.unlock();
       if (e.repeat) return;
       this.guestKeysDown[e.code] = true;
-      if (e.code.startsWith('Arrow')) this.localInputGrace = 0.24;
+      if (e.code.startsWith('Arrow')) this.localInputGrace = online.p2pReady ? 0.12 : 0.28;
+
+      // 2P 공 보유 시 Z/X/C 누르는 즉시(0ms) 로컬 차지 바·유도선 시작
+      const { state, ball, match } = this.deps;
+      if (
+        match &&
+        match.phase === 'PLAY' &&
+        state.controlledDog &&
+        ball.owner === state.controlledDog &&
+        (e.code === 'KeyZ' || e.code === 'KeyX' || e.code === 'KeyC') &&
+        !state.charge.active
+      ) {
+        state.charge.active = true;
+        state.charge.key = e.code;
+        state.charge.time = 0;
+        this.localChargeGrace = online.p2pReady ? 0.12 : 0.30;
+      }
+
       const { mx, my } = computeMove();
       online.sendGuestInput({
         mx,
         my,
+        reliable: true,
         keys: {
           KeyZ: this.guestKeysDown.KeyZ,
           KeyX: this.guestKeysDown.KeyX,
@@ -132,11 +186,21 @@ export class PvpEngine {
       const wasDown = this.guestKeysDown[e.code];
       this.guestKeysDown[e.code] = false;
       if (!this.isGuestPlaying() || !wasDown) return;
-      if (e.code.startsWith('Arrow')) this.localInputGrace = 0.16;
+      if (e.code.startsWith('Arrow')) this.localInputGrace = online.p2pReady ? 0.08 : 0.20;
+
+      const { state } = this.deps;
+      if (state.charge && state.charge.active && state.charge.key === e.code) {
+        state.charge.active = false;
+        state.charge.key = null;
+        state.charge.time = 0;
+        this.localChargeGrace = 0;
+      }
+
       const { mx, my } = computeMove();
       online.sendGuestInput({
         mx,
         my,
+        reliable: true,
         keys: {
           KeyZ: this.guestKeysDown.KeyZ,
           KeyX: this.guestKeysDown.KeyX,
@@ -150,7 +214,12 @@ export class PvpEngine {
     window.addEventListener('blur', () => {
       for (const k of Object.keys(this.guestKeysDown)) this.guestKeysDown[k] = false;
       if (this.isGuestPlaying()) {
-        online.sendGuestInput({ mx: 0, my: 0, keys: { KeyZ: false, KeyX: false, KeyC: false, Space: false } });
+        online.sendGuestInput({
+          mx: 0,
+          my: 0,
+          reliable: true,
+          keys: { KeyZ: false, KeyX: false, KeyC: false, Space: false },
+        });
       }
     });
   }
@@ -166,6 +235,10 @@ export class PvpEngine {
 
     online.on('fx_event', (evt) => {
       if (this.isGuestPlaying()) this.playGuestFxEvent(evt);
+    });
+
+    online.on('net_status', (info) => {
+      this.updateNetBadge(info);
     });
 
     online.on('match_finished', (info) => {
@@ -273,6 +346,7 @@ export class PvpEngine {
     this.resultShown = false;
     this.lastSyncedPhase = '';
     this.localInputGrace = 0;
+    this.localChargeGrace = 0;
     this.remoteInput.reset();
     this.guestTargets.clear();
     this.guestBallTarget = null;
@@ -319,6 +393,7 @@ export class PvpEngine {
       state.remoteControlledDog = null;
     }
 
+    this.updateNetBadge({ mode: online.p2pMode, rttMs: online.rttMs });
     return true;
   }
 
@@ -331,6 +406,7 @@ export class PvpEngine {
     this.cancelCharge2();
     this.remoteInput.reset();
     this.localInputGrace = 0;
+    this.localChargeGrace = 0;
     const { state } = this.deps;
     state.passTarget = null;
     state.throughSpot = null;
@@ -365,10 +441,12 @@ export class PvpEngine {
     this.mySide = 'blue';
     this.resultShown = false;
     this.localInputGrace = 0;
+    this.localChargeGrace = 0;
     this.cancelCharge2();
     this.remoteInput.reset();
     this.resultModal.classList.add('hidden');
     this.exitBtn.classList.add('hidden');
+    if (this.netBadge) this.netBadge.style.display = 'none';
   }
 
   returnToLobbyClean() {
@@ -854,7 +932,7 @@ export class PvpEngine {
     online.sendStateSync(snap);
   }
 
-  // ==================== 게스트 수신 · 클라이언트 예측 이동 · 오차 보정 ====================
+  // ==================== 게스트 수신 · 클라이언트 예측 · RTT 연동 오차 보정 ====================
   applyGuestSnapshot(snap) {
     if (!snap) return;
     const dogs = this.getDogs();
@@ -893,7 +971,6 @@ export class PvpEngine {
         }
         this.guestTargets.set(dog.id, { x, y, vx, vy });
 
-        // 2P 본인 캐릭터 이동 예측 중에는 과거 스냅샷이 방향/달리기 모션을 되돌리지 않도록 보호
         const isMyPredicted =
           dog === state.controlledDog &&
           match.phase === 'PLAY' &&
@@ -975,8 +1052,10 @@ export class PvpEngine {
     if (snap.c2) {
       state.charge.active = true;
       state.charge.key = snap.c2.k;
-      state.charge.time = Number.isFinite(snap.c2.t) ? snap.c2.t : 0.12 + snap.c2.r * (state.charge.maxTime - 0.12);
-    } else {
+      const serverT = Number.isFinite(snap.c2.t) ? snap.c2.t : 0.12 + snap.c2.r * (state.charge.maxTime - 0.12);
+      state.charge.time = Math.max(state.charge.time, serverT);
+      this.localChargeGrace = 0;
+    } else if (this.localChargeGrace <= 0) {
       state.charge.active = false;
       state.charge.key = null;
       state.charge.time = 0;
@@ -1023,6 +1102,7 @@ export class PvpEngine {
     }
 
     if (this.localInputGrace > 0) this.localInputGrace = Math.max(0, this.localInputGrace - dt);
+    if (this.localChargeGrace > 0) this.localChargeGrace = Math.max(0, this.localChargeGrace - dt);
 
     let mx = 0;
     let my = 0;
@@ -1052,8 +1132,14 @@ export class PvpEngine {
       }
     }
 
-    // 2. 2P 본인 캐릭터 즉시 선반영 이동 + 나머지 선수 고속 보간
-    const kOther = Math.min(1, dt * 24);
+    // 2. RTT 연동 예측 이동 (P2P 시 쫀득하게, 중계 시 고무줄 끌림 최소화)
+    const isP2P = online.p2pReady;
+    const halfRtt = isP2P
+      ? Math.min(0.035, (online.rttMs || 16) / 2000)
+      : Math.min(0.14, (online.rttMs || 180) / 2000);
+    const deadzone = isP2P ? 22 : 72;
+    const kOther = Math.min(1, dt * (isP2P ? 28 : 22));
+
     for (const dog of dogs) {
       const tgt = this.guestTargets.get(dog.id);
       const isMyDog = dog === state.controlledDog && match.phase === 'PLAY';
@@ -1080,15 +1166,15 @@ export class PvpEngine {
           dog.applyMovement(dt);
 
           if (tgt) {
-            const predX = tgt.x + (tgt.vx || 0) * 0.06;
-            const predY = tgt.y + (tgt.vy || 0) * 0.06;
+            const predX = tgt.x + (tgt.vx || 0) * (halfRtt * 1.6);
+            const predY = tgt.y + (tgt.vy || 0) * (halfRtt * 1.6);
             const err = Math.hypot(predX - dog.x, predY - dog.y);
-            if (err > 135) {
-              const kSnap = Math.min(1, dt * 11);
+            if (err > 150) {
+              const kSnap = Math.min(1, dt * 12);
               dog.x += (predX - dog.x) * kSnap;
               dog.y += (predY - dog.y) * kSnap;
-            } else if (err > 28) {
-              const kSoft = Math.min(1, dt * 3.5);
+            } else if (err > deadzone) {
+              const kSoft = Math.min(1, dt * (isP2P ? 5.5 : 2.6));
               dog.x += (predX - dog.x) * kSoft;
               dog.y += (predY - dog.y) * kSoft;
             }
@@ -1100,7 +1186,7 @@ export class PvpEngine {
             dog.state = 'idle';
           }
           if (tgt) {
-            const kStop = Math.min(1, dt * 14);
+            const kStop = Math.min(1, dt * (isP2P ? 18 : 13));
             dog.x += (tgt.x - dog.x) * kStop;
             dog.y += (tgt.y - dog.y) * kStop;
           }
@@ -1111,7 +1197,7 @@ export class PvpEngine {
       }
 
       if (tgt) {
-        const lead = match.phase === 'PLAY' ? 0.03 : 0;
+        const lead = match.phase === 'PLAY' ? Math.min(0.05, halfRtt * 0.7) : 0;
         const tx = tgt.x + (tgt.vx || 0) * lead;
         const ty = tgt.y + (tgt.vy || 0) * lead;
         dog.x += (tx - dog.x) * kOther;
@@ -1130,12 +1216,12 @@ export class PvpEngine {
         ball.syncWithOwner();
         if (ball.trail && ball.trail.length > 0) ball.trail.length = 0;
       } else {
-        const bLead = match.phase === 'PLAY' ? 0.025 : 0;
+        const bLead = match.phase === 'PLAY' ? Math.min(0.04, halfRtt * 0.6) : 0;
         const btx = this.guestBallTarget.x + ball.vx * bLead;
         const bty = this.guestBallTarget.y + ball.vy * bLead;
-        ball.x += (btx - ball.x) * Math.min(1, dt * 26);
-        ball.y += (bty - ball.y) * Math.min(1, dt * 26);
-        ball.z += (this.guestBallTarget.z - ball.z) * Math.min(1, dt * 26);
+        ball.x += (btx - ball.x) * Math.min(1, dt * (isP2P ? 30 : 24));
+        ball.y += (bty - ball.y) * Math.min(1, dt * (isP2P ? 30 : 24));
+        ball.z += (this.guestBallTarget.z - ball.z) * Math.min(1, dt * (isP2P ? 30 : 24));
         ball.rollX = (ball.rollX || 0) + ball.vx * dt * 0.22;
         ball.rollY = (ball.rollY || 0) + ball.vy * dt * 0.22;
         if (ball.trail) {
@@ -1244,6 +1330,7 @@ export class PvpEngine {
       '경기 결과가 관리자 관제실에 자동 기록되었습니다. 대기실로 돌아가 다음 랜덤 매칭을 준비하세요!';
     this.resultModal.classList.remove('hidden');
     this.exitBtn.classList.add('hidden');
+    if (this.netBadge) this.netBadge.style.display = 'none';
     this.resultShown = true;
   }
 }
